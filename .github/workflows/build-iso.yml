@@ -31,7 +31,11 @@ jobs:
           mkdir -p /build
           cp -a "$src"/. /build/
           rm -rf /build/.git
-          ls -la /build
+          # Files uploaded through the GitHub web page lose their executable bit.
+          chmod +x /build/auto/config /build/auto/build /build/auto/clean
+          chmod +x /build/config/hooks/live/*.hook.chroot
+          chmod +x /build/tests/pam/*.sh /build/tests/vm/*.sh /build/tests/pam/pam_auth.py
+          ls -la /build /build/auto
 
       - name: Unit tests (bats)
         continue-on-error: true
@@ -54,7 +58,7 @@ jobs:
 
       - name: Build ISO
         working-directory: /build
-        run: ./auto/build
+        run: sh ./auto/build
 
       - name: List results
         if: always()
