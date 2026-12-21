@@ -1,0 +1,80 @@
+name: Build Sentinel OS ISO
+
+# Run manually: GitHub > Actions > "Build Sentinel OS ISO" > Run workflow.
+# This file must live at .github/workflows/build-iso.yml in the TOP LEVEL of the repository.
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    container:
+      image: debian:trixie
+      options: --privileged
+    steps:
+      - name: Install tools
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates git live-build debootstrap squashfs-tools xorriso \
+            bats shellcheck procps util-linux coreutils findutils
+
+      - uses: actions/checkout@v4
+
+      # The project may sit in a "Sentinel OS" sub-folder (uploaded through the web page) or at the
+      # repository root. debootstrap cannot build in a path with spaces, so copy it to /build.
+      - name: Prepare build directory
+        run: |
+          if [ -d "Sentinel OS" ]; then src="Sentinel OS"; else src="."; fi
+          test -f "$src/auto/config" || { echo "auto/config not found in '$src'"; ls -la "$src"; exit 1; }
+          mkdir -p /build
+          cp -a "$src"/. /build/
+          rm -rf /build/.git
+          ls -la /build
+
+      - name: Unit tests (bats)
+        continue-on-error: true
+        working-directory: /build
+        run: bats tests/unit 2>&1 | tee unit-tests.log
+
+      - name: ShellCheck
+        continue-on-error: true
+        working-directory: /build
+        run: |
+          shellcheck -s sh config/includes.chroot/usr/local/sbin/sentinel-counter \
+            config/includes.chroot/usr/local/sbin/sentinel-wipe \
+            config/includes.chroot/usr/local/lib/sentinel/common.sh 2>&1 | tee shellcheck.log
+          shellcheck -s bash config/includes.chroot/usr/local/lib/sentinel/sentinel-wipe-worker \
+            config/includes.chroot/usr/local/sbin/sentinel-make-persistence 2>&1 | tee -a shellcheck.log
+
+      - name: Configure live-build
+        working-directory: /build
+        run: lb config
+
+      - name: Build ISO
+        working-directory: /build
+        run: ./auto/build
+
+      - name: List results
+        if: always()
+        working-directory: /build
+        run: ls -lh *.iso build.log unit-tests.log shellcheck.log || true
+
+      - name: Upload ISO
+        uses: actions/upload-artifact@v4
+        with:
+          name: sentinel-os-iso
+          path: /build/*.iso
+          if-no-files-found: warn
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs
+          path: |
+            /build/build.log
+            /build/unit-tests.log
+            /build/shellcheck.log
+          if-no-files-found: ignore
