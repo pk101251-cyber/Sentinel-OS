@@ -1,0 +1,6 @@
+Name: Sentinel failed-login counter
+Default: yes
+Priority: 64
+Auth-Type: Primary
+Auth:
+	optional	pam_exec.so quiet /usr/local/sbin/sentinel-counter fail

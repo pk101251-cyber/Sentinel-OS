@@ -1,0 +1,109 @@
+#!/bin/bash
+# sentinel-make-persistence [--size GiB]
+#
+# Live USB only. Adds an encrypted (LUKS2) persistence partition in the free space after the
+# ISO on the USB stick, so the Sentinel failure counter, your files, and your password survive
+# reboots. The existing live system on the stick is not modified.
+#
+# Requires the stick to have been written in raw/DD mode (the free space after the ISO must exist).
+# Without persistence, the failed-login counter lives in RAM and resets on every reboot.
+
+set -eu
+export LC_ALL=C
+
+die() {
+	echo "ERROR: $*" >&2
+	exit 1
+}
+
+usage() {
+	cat <<'EOF'
+usage: sudo sentinel-make-persistence [--size GiB]
+
+Creates an encrypted persistence partition on the USB stick this system booted from.
+  --size GiB   size of the new partition (default: all remaining free space)
+EOF
+}
+
+size_gib=""
+while [[ $# -gt 0 ]]; do
+	case $1 in
+		--size)
+			size_gib=${2:-}
+			shift 2 || die "--size needs a value"
+			;;
+		-h | --help)
+			usage
+			exit 0
+			;;
+		*) die "unknown option: $1" ;;
+	esac
+done
+[[ -z $size_gib || $size_gib =~ ^[1-9][0-9]*$ ]] || die "--size must be a whole number of GiB"
+
+[[ $(id -u) -eq 0 ]] || die "run as root: sudo sentinel-make-persistence"
+mountpoint -q /run/live/medium || die "not running from a live USB (or booted with 'toram')"
+
+src=$(findmnt -n -o SOURCE /run/live/medium)
+[[ -b $src ]] || die "cannot find the boot device ($src)"
+parent=$(lsblk -no PKNAME "$src" | head -n1)
+[[ -n $parent ]] || die "cannot determine the parent disk of $src"
+disk="/dev/$parent"
+[[ -b $disk ]] || die "cannot find disk $disk"
+
+if lsblk -nro FSTYPE,LABEL "$disk" | grep -Eq '^crypto_LUKS|(^| )persistence$'; then
+	die "$disk already has a LUKS or 'persistence' partition. Nothing was changed."
+fi
+
+echo "Boot device : $disk"
+lsblk -o NAME,SIZE,TYPE,FSTYPE,LABEL,MODEL "$disk"
+echo
+echo "This adds an ENCRYPTED persistence partition in the free space after the ISO on $disk."
+echo "Anything stored in that free space will be overwritten. The live system itself is not changed."
+echo "You will be asked to choose a passphrase twice. Do not lose it."
+echo
+read -r -p "To continue, type the device name exactly ($disk): " answer
+[[ $answer == "$disk" ]] || die "aborted, nothing was changed"
+
+before=$(lsblk -nrpo NAME "$disk" | sort)
+if [[ -n $size_gib ]]; then
+	spec=",${size_gib}GiB,L"
+else
+	spec=",,L"
+fi
+printf '%s\n' "$spec" | sfdisk --append --no-reread "$disk" >/dev/null ||
+	die "could not add a partition. The stick probably has no free space after the ISO (was it written in DD/raw mode?)"
+partprobe "$disk" || true
+udevadm settle || true
+
+after=$(lsblk -nrpo NAME "$disk" | sort)
+part=$(comm -13 <(printf '%s\n' "$before") <(printf '%s\n' "$after") | head -n1)
+[[ -b $part ]] || die "the new partition did not appear. Reboot and try again."
+
+mapname=sentinel_persist
+mnt=""
+cleanup() {
+	set +e
+	[[ -n $mnt ]] && mountpoint -q "$mnt" && umount "$mnt"
+	[[ -n $mnt && -d $mnt ]] && rmdir "$mnt"
+	[[ -e /dev/mapper/$mapname ]] && cryptsetup close "$mapname"
+}
+trap cleanup EXIT
+
+echo "Creating encrypted partition $part ..."
+cryptsetup luksFormat -q -y --type luks2 "$part"
+cryptsetup open "$part" "$mapname"
+mkfs.ext4 -q -L persistence "/dev/mapper/$mapname"
+mnt=$(mktemp -d)
+mount "/dev/mapper/$mapname" "$mnt"
+echo "/ union" >"$mnt/persistence.conf"
+sync
+
+echo
+echo "Done. Next steps:"
+echo "  1. Reboot and choose 'Live system'. Enter the passphrase you just set."
+echo "  2. Log in as user 'user' with the default password 'live'."
+echo "  3. IMMEDIATELY run:  passwd     (the default password is public)"
+echo "  4. Sentinel's failure counter is now stored on the encrypted partition."
+echo
+echo "Reminder: shred is unreliable on USB flash drives. See SAFETY.md."

@@ -1,0 +1,4 @@
+# Minimal desktop so the browsers are usable. Delete this file to build a console-only image.
+xfce4
+lightdm
+network-manager-gnome

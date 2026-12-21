@@ -1,0 +1,10 @@
+Name: Sentinel failed-login counter reset
+Default: yes
+Priority: 64
+Auth-Type: Additional
+Auth:
+	optional	pam_exec.so quiet /usr/local/sbin/sentinel-counter reset
+Session-Type: Additional
+Session-Interactive-Only: yes
+Session:
+	optional	pam_exec.so quiet type=open_session /usr/local/sbin/sentinel-counter reset

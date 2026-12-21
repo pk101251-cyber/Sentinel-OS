@@ -1,0 +1,11 @@
+
+Sentinel OS
+-----------
+WARNING: after 3 consecutive failed logins, your browser history, download
+records and ~/Downloads are destroyed. This is attacker-triggerable: anyone
+who types three wrong passwords causes it. It cannot be undone.
+Regular backups are mandatory. See /usr/share/doc/sentinel-os/SAFETY.md.
+Configuration: /etc/sentinel/sentinel.conf (ENABLED=false turns it off).
+Live USB: without persistence the failure counter resets on reboot and the
+default password is "live". Run "sudo sentinel-make-persistence" and then "passwd".
+

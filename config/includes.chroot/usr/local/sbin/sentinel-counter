@@ -1,0 +1,107 @@
+#!/bin/sh
+# sentinel-counter fail|reset
+#
+# Called from pam_exec. Counts consecutive failed authentications per user and starts
+# sentinel-wipe when the threshold is reached. Resets the count on success.
+#
+# This script must NEVER change the PAM result: it always exits 0.
+# It never sees the password (pam_exec is configured without expose_authtok).
+
+trap 'exit 0' EXIT
+set -u
+umask 077
+LC_ALL=C
+export LC_ALL
+
+LIB_DIR=/usr/local/lib/sentinel
+WIPE_CMD=/usr/local/sbin/sentinel-wipe
+if [ "${SENTINEL_TEST:-0}" = 1 ] && [ -z "${PAM_TYPE:-}" ]; then
+	[ -z "${SENTINEL_LIB_DIR:-}" ] || LIB_DIR=$SENTINEL_LIB_DIR
+	[ -z "${SENTINEL_WIPE_CMD:-}" ] || WIPE_CMD=$SENTINEL_WIPE_CMD
+else
+	PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+	export PATH
+fi
+
+# shellcheck source=/dev/null
+. "$LIB_DIR/common.sh" || exit 0
+
+action=${1:-}
+case $action in
+	fail | reset) ;;
+	*) exit 0 ;;
+esac
+
+sentinel_load_conf
+[ "$ENABLED" = true ] || exit 0
+
+user=${PAM_USER:-}
+if ! sentinel_valid_user "$user"; then
+	sentinel_log warning "ignored $action event: invalid user name"
+	exit 0
+fi
+sentinel_lookup_user "$user" || exit 0
+[ "$SENTINEL_UID" -ge "$MIN_UID" ] || exit 0
+
+if [ ! -d "$STATE_DIR" ]; then
+	mkdir -p -m 0700 "$STATE_DIR" 2>/dev/null || {
+		sentinel_log err "cannot create state directory"
+		exit 0
+	}
+fi
+
+# Serialize all counter updates for this user.
+exec 9>"$STATE_DIR/$user.lock" || exit 0
+flock -x -w 5 9 || {
+	sentinel_log err "could not obtain counter lock user=$user"
+	exit 0
+}
+
+cf="$STATE_DIR/$user.count"
+
+read_count() {
+	n=0
+	if [ -f "$cf" ]; then
+		IFS= read -r n <"$cf" || :
+	fi
+	case $n in '' | *[!0-9]*) n=0 ;; esac
+}
+
+write_count() {
+	_tmp="$cf.$$.tmp"
+	if printf '%s\n' "$1" >"$_tmp"; then
+		mv -f "$_tmp" "$cf" || sentinel_log err "cannot update counter user=$user"
+	else
+		sentinel_log err "cannot write counter user=$user"
+	fi
+}
+
+svc=$(sentinel_clean "${PAM_SERVICE:-}")
+
+case $action in
+	reset)
+		if [ -f "$cf" ]; then
+			read_count
+			if [ "$n" -ne 0 ]; then
+				write_count 0
+				sentinel_log info "counter reset user=$user service=$svc"
+			fi
+		fi
+		;;
+	fail)
+		read_count
+		n=$((n + 1))
+		if [ "$n" -ge "$THRESHOLD" ]; then
+			# Reset first so a concurrent failure starts a new cycle instead of a second wipe.
+			write_count 0
+			sentinel_log notice "threshold reached user=$user service=$svc: starting wipe"
+			# Detach from PAM and release the counter lock (fd 9) in the child.
+			setsid "$WIPE_CMD" "$user" </dev/null >/dev/null 2>&1 9>&- &
+		else
+			write_count "$n"
+			sentinel_log notice "failed login user=$user service=$svc count=$n/$THRESHOLD"
+		fi
+		;;
+esac
+
+exit 0

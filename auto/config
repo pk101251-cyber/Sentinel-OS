@@ -1,0 +1,23 @@
+#!/bin/sh
+# live-build configuration for Sentinel OS (Debian 13 "trixie", amd64).
+# Run `lb config` from the repository root on a Debian/Ubuntu host, in a path WITHOUT spaces.
+set -e
+
+lb config noauto \
+	--mode debian \
+	--distribution trixie \
+	--architecture amd64 \
+	--archive-areas "main contrib non-free non-free-firmware" \
+	--binary-image iso-hybrid \
+	--bootloaders "syslinux grub-efi" \
+	--debian-installer live \
+	--debian-installer-distribution trixie \
+	--debian-installer-gui false \
+	--linux-flavours amd64 \
+	--linux-packages linux-image \
+	--apt-recommends true \
+	--iso-application "Sentinel OS" \
+	--iso-volume "SENTINEL_OS" \
+	--iso-publisher "Sentinel OS project" \
+	--bootappend-live "boot=live components quiet noautologin persistence persistence-encryption=luks" \
+	"${@}"

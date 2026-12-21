@@ -1,0 +1,50 @@
+#!/bin/sh
+# Enable the Sentinel PAM profiles and verify the generated stack.
+#
+# We ship pam-auth-update profiles (/usr/share/pam-configs/sentinel-*) instead of editing
+# /etc/pam.d/common-auth by hand, because pam-auth-update regenerates that file and would
+# silently discard manual edits.
+#
+# Expected common-auth shape (jump counts vary with other installed modules):
+#   auth [success=N default=ignore] pam_unix.so ...           <- success jumps past the next lines
+#   auth optional pam_exec.so quiet .../sentinel-counter fail  <- runs ONLY when pam_unix failed
+#   auth requisite pam_deny.so
+#   auth required pam_permit.so
+#   auth optional pam_exec.so quiet .../sentinel-counter reset <- runs only after success
+set -eu
+
+chmod 0644 /usr/share/pam-configs/sentinel-fail /usr/share/pam-configs/sentinel-reset
+
+DEBIAN_FRONTEND=noninteractive pam-auth-update --package
+
+auth=/etc/pam.d/common-auth
+session=/etc/pam.d/common-session
+
+fail() {
+	echo "PAM verification failed: $*" >&2
+	echo "--- $auth ---" >&2
+	cat "$auth" >&2
+	exit 1
+}
+
+grep -q 'sentinel-counter fail' "$auth" || fail "fail hook missing"
+grep -q 'sentinel-counter reset' "$auth" || fail "reset hook missing"
+grep -q 'sentinel-counter reset' "$session" || fail "session reset hook missing"
+
+# Order check: pam_unix (with a forward jump) < fail hook < pam_deny < pam_permit < reset hook.
+awk '
+	/^[[:space:]]*#/ { next }
+	/^auth/ && /pam_unix\.so/ && !u { u = NR; if (match($0, /success=[0-9]+/)) { j = substr($0, RSTART + 8, RLENGTH - 8) + 0 } }
+	/^auth/ && /sentinel-counter fail/ && !f { f = NR }
+	/^auth/ && /pam_deny\.so/ && !d { d = NR }
+	/^auth/ && /pam_permit\.so/ && !p { p = NR }
+	/^auth/ && /sentinel-counter reset/ && !r { r = NR }
+	END {
+		if (!(u && f && d && p && r)) exit 1
+		if (!(u < f && f < d && d < p && p < r)) exit 1
+		if (j < 2) exit 1
+		exit 0
+	}
+' "$auth" || fail "unexpected module order or pam_unix does not jump over the fail hook"
+
+echo "Sentinel PAM profiles verified."

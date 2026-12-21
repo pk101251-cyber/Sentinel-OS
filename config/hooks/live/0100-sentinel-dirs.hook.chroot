@@ -1,0 +1,32 @@
+#!/bin/sh
+# Create the persistent state directory and lock down Sentinel file permissions.
+set -eu
+
+install -d -m 0700 -o root -g root /var/lib/sentinel
+install -d -m 0755 -o root -g root /usr/local/lib/sentinel /etc/sentinel
+
+chown root:root /usr/local/sbin/sentinel-counter /usr/local/sbin/sentinel-wipe
+chmod 0750 /usr/local/sbin/sentinel-counter /usr/local/sbin/sentinel-wipe
+chown root:root /usr/local/sbin/sentinel-make-persistence
+chmod 0750 /usr/local/sbin/sentinel-make-persistence
+
+# The worker is executed after dropping to the target user, so it must be readable and executable by users.
+chown root:root /usr/local/lib/sentinel/common.sh /usr/local/lib/sentinel/sentinel-wipe-worker
+chmod 0644 /usr/local/lib/sentinel/common.sh
+chmod 0755 /usr/local/lib/sentinel/sentinel-wipe-worker
+
+chown root:root /etc/sentinel/sentinel.conf
+chmod 0644 /etc/sentinel/sentinel.conf
+
+# Documentation referenced from /etc/motd.
+install -d -m 0755 /usr/share/doc/sentinel-os
+
+# Sanity checks: fail the build if anything is missing.
+for f in \
+	/usr/local/sbin/sentinel-counter \
+	/usr/local/sbin/sentinel-wipe \
+	/usr/local/lib/sentinel/common.sh \
+	/usr/local/lib/sentinel/sentinel-wipe-worker \
+	/etc/sentinel/sentinel.conf; do
+	[ -f "$f" ] || { echo "missing $f" >&2; exit 1; }
+done

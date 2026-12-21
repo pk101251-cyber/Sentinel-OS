@@ -1,0 +1,192 @@
+#!/bin/bash
+# sentinel-wipe-worker <canonical-home-dir>
+#
+# Runs as the TARGET USER (privileges dropped by sentinel-wipe). Destroys, with shred:
+#   * Firefox and Chrome/Chromium history, download records, session and cache files
+#   * everything inside ~/Downloads
+# Nothing else is touched. Symlinks are never followed. `rm` is never used.
+#
+# WARNING: irreversible. Do not run by hand on a real home directory.
+
+set -u
+umask 077
+export LC_ALL=C
+
+in_test() { [[ ${SENTINEL_TEST:-0} == 1 ]]; }
+
+log() {
+	if in_test && [[ -n ${SENTINEL_LOG:-} ]]; then
+		printf 'worker %s\n' "$*" >>"$SENTINEL_LOG"
+	else
+		logger -t sentinel -p user.notice -- "$*" 2>/dev/null || true
+	fi
+}
+
+abort() {
+	log "worker aborted: $*"
+	echo "aborted=1"
+	exit 2
+}
+
+# Never run with root privileges outside the test suite.
+if [[ $(id -u) -eq 0 ]] && ! in_test; then
+	abort "refusing to run as root"
+fi
+
+home=${1:-}
+[[ -n $home ]] || abort "empty home argument"
+[[ $home == /* ]] || abort "home is not absolute"
+[[ $home != / ]] || abort "refusing '/'"
+[[ -d $home && ! -L $home ]] || abort "home is not a real directory"
+real=$(realpath -e -- "$home" 2>/dev/null) || abort "cannot resolve home"
+[[ $real == "$home" ]] || abort "home is not canonical"
+[[ $(stat -c %u -- "$home") -eq $(id -u) ]] || abort "home not owned by current user"
+
+passes=${SENTINEL_SHRED_PASSES:-3}
+[[ $passes =~ ^[0-9]+$ ]] && ((passes >= 1 && passes <= 10)) || passes=3
+
+shredded=0
+unlinked=0
+failed=0
+skipped=0
+
+# True when $1 resolves to a path strictly inside $home (after resolving every symlink).
+inside_home() {
+	local r
+	r=$(realpath -e -- "$1" 2>/dev/null) || return 1
+	[[ $r == "$home"/* ]]
+}
+
+# Destroy one path. Regular files are overwritten and removed; anything else is just unlinked.
+destroy() {
+	local f=$1
+	if [[ -f $f && ! -L $f ]]; then
+		if shred -f -n "$passes" -z -u -- "$f" 2>/dev/null; then
+			shredded=$((shredded + 1))
+		else
+			failed=$((failed + 1))
+			log "shred failed: $(printf '%q' "$f")"
+		fi
+	else
+		if unlink -- "$f" 2>/dev/null; then
+			unlinked=$((unlinked + 1))
+		else
+			failed=$((failed + 1))
+			log "unlink failed: $(printf '%q' "$f")"
+		fi
+	fi
+}
+
+# destroy_find <root> <find-args...>  -- destroys every path find lists under root.
+destroy_find() {
+	local root=$1 f
+	shift
+	[[ -d $root && ! -L $root ]] || return 0
+	if ! inside_home "$root"; then
+		skipped=$((skipped + 1))
+		log "skipping target that resolves outside home: $(printf '%q' "$root")"
+		return 0
+	fi
+	while IFS= read -r -d '' f; do
+		destroy "$f"
+	done < <(find -P "$root" -xdev "$@" -print0 2>/dev/null)
+}
+
+# Build a find expression "( -name a -o -name b ... )" in the global array EXPR.
+name_expr() {
+	local first=1 n
+	EXPR=('(')
+	for n in "$@"; do
+		((first)) || EXPR+=(-o)
+		first=0
+		EXPR+=(-name "$n")
+	done
+	EXPR+=(')')
+}
+
+# ---------------------------------------------------------------- Firefox
+ff_roots=(
+	.mozilla/firefox
+	.var/app/org.mozilla.firefox/.mozilla/firefox
+	snap/firefox/common/.mozilla/firefox
+)
+ff_names=(
+	places.sqlite places.sqlite-wal places.sqlite-shm places.sqlite-journal
+	formhistory.sqlite formhistory.sqlite-wal formhistory.sqlite-shm formhistory.sqlite-journal
+	favicons.sqlite favicons.sqlite-wal favicons.sqlite-shm favicons.sqlite-journal
+	downloads.json sessionstore.js sessionstore.jsonlz4 recovery.jsonlz4 recovery.baklz4
+)
+ff_cache=(
+	.cache/mozilla/firefox
+	.var/app/org.mozilla.firefox/cache
+	snap/firefox/common/.cache/mozilla/firefox
+)
+
+for r in "${ff_roots[@]}"; do
+	name_expr "${ff_names[@]}"
+	destroy_find "$home/$r" -maxdepth 3 -type f "${EXPR[@]}"
+	destroy_find "$home/$r" -maxdepth 3 -type f -path '*/sessionstore-backups/*'
+done
+for r in "${ff_cache[@]}"; do
+	destroy_find "$home/$r" -type f
+done
+
+# ------------------------------------------------------- Chromium / Chrome
+cr_roots=(
+	.config/chromium
+	.config/google-chrome
+	.var/app/org.chromium.Chromium/config/chromium
+	.var/app/com.google.Chrome/config/google-chrome
+	snap/chromium/common/chromium
+)
+cr_names=(
+	History History-journal
+	'Archived History' 'Archived History-journal'
+	'Top Sites' 'Top Sites-journal'
+	'Visited Links'
+	Favicons Favicons-journal
+	Shortcuts Shortcuts-journal
+	'Network Action Predictor' 'Network Action Predictor-journal'
+	'Current Session' 'Current Tabs' 'Last Session' 'Last Tabs'
+)
+cr_cache=(
+	.cache/chromium
+	.cache/google-chrome
+	.var/app/org.chromium.Chromium/cache
+	.var/app/com.google.Chrome/cache
+)
+
+for r in "${cr_roots[@]}"; do
+	name_expr "${cr_names[@]}"
+	destroy_find "$home/$r" -maxdepth 3 -type f "${EXPR[@]}"
+	destroy_find "$home/$r" -maxdepth 3 -type f -path '*/Sessions/*'
+done
+for r in "${cr_cache[@]}"; do
+	destroy_find "$home/$r" -type f
+done
+
+# -------------------------------------------------------------- ~/Downloads
+dl="$home/Downloads"
+if [[ -L $dl ]]; then
+	skipped=$((skipped + 1))
+	log "Downloads is a symlink; not following it"
+elif [[ -d $dl ]]; then
+	if inside_home "$dl"; then
+		# Make sure unreadable/read-only sub-directories do not hide files from us.
+		find -P "$dl" -xdev -mindepth 1 -type d ! -perm -u+rwx -exec chmod u+rwx -- {} \; 2>/dev/null
+		# Everything that is not a directory: shred regular files, unlink links/specials.
+		while IFS= read -r -d '' f; do
+			destroy "$f"
+		done < <(find -P "$dl" -xdev -mindepth 1 -not -type d -print0 2>/dev/null)
+		# Remove the now-empty directory tree; ~/Downloads itself stays (same owner and mode).
+		find -P "$dl" -xdev -mindepth 1 -depth -type d -empty -delete 2>/dev/null
+	else
+		skipped=$((skipped + 1))
+		log "Downloads resolves outside home; skipped"
+	fi
+fi
+
+echo "shredded=$shredded unlinked=$unlinked failed=$failed skipped=$skipped"
+log "worker done shredded=$shredded unlinked=$unlinked failed=$failed skipped=$skipped"
+((failed == 0)) || exit 1
+exit 0

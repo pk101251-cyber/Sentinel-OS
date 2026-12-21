@@ -1,0 +1,35 @@
+# --- Full-disk encryption ---
+cryptsetup
+cryptsetup-initramfs
+lvm2
+
+# --- Bootloader pieces (GRUB 2). The -bin packages do not conflict with each other;
+# the installer pulls the matching grub-pc or grub-efi-amd64 package for the firmware type.
+grub2-common
+grub-pc-bin
+grub-efi-amd64-bin
+grub-efi-amd64-signed
+shim-signed
+efibootmgr
+
+# --- Sentinel runtime dependencies (all small, most already present) ---
+bash
+coreutils
+findutils
+util-linux
+bsdutils
+procps
+libpam-modules
+libpam-runtime
+
+# --- Browsers whose traces Sentinel wipes ---
+firefox-esr
+chromium
+
+# --- Live USB persistence helper (sentinel-make-persistence) ---
+parted
+e2fsprogs
+fdisk
+
+# --- Misc ---
+sudo

@@ -1,0 +1,104 @@
+#!/bin/sh
+# sentinel-wipe <user>        (root only; started by sentinel-counter)
+#
+# Wipes browser history/download records and ~/Downloads for ONE user. It touches nothing else.
+#
+# Privilege model: this script runs as root only to validate the target, stop the browsers and
+# run fstrim. All file operations are done by sentinel-wipe-worker AFTER dropping to the target
+# user's uid/gid, so a symlink trick inside the home directory cannot make root delete anything
+# the user could not already delete.
+#
+# WARNING: irreversible. Attacker-triggerable by design. Keep backups.
+
+set -u
+umask 077
+LC_ALL=C
+export LC_ALL
+
+LIB_DIR=/usr/local/lib/sentinel
+WORKER=/usr/local/lib/sentinel/sentinel-wipe-worker
+if [ "${SENTINEL_TEST:-0}" = 1 ] && [ -z "${PAM_TYPE:-}" ]; then
+	[ -z "${SENTINEL_LIB_DIR:-}" ] || LIB_DIR=$SENTINEL_LIB_DIR
+	[ -z "${SENTINEL_WORKER:-}" ] || WORKER=$SENTINEL_WORKER
+else
+	PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+	export PATH
+fi
+
+# shellcheck source=/dev/null
+. "$LIB_DIR/common.sh" || exit 2
+
+die() {
+	sentinel_log err "wipe aborted: $*"
+	exit 2
+}
+
+sentinel_load_conf
+[ "$ENABLED" = true ] || exit 0
+
+if ! sentinel_test_mode && [ "$(id -u)" -ne 0 ]; then
+	die "must run as root"
+fi
+
+user=${1:-}
+sentinel_valid_user "$user" || die "invalid user name"
+sentinel_lookup_user "$user" || die "unknown user"
+[ "$SENTINEL_UID" -ge "$MIN_UID" ] || die "uid below MIN_UID"
+
+# Canonical home directory, owned by the user, never "/".
+[ -n "$SENTINEL_HOME" ] || die "empty home directory"
+home=$(realpath -e -- "$SENTINEL_HOME" 2>/dev/null) || die "home directory does not exist"
+case $home in
+	/ | '') die "refusing home directory '/'" ;;
+	/*) ;;
+	*) die "home directory is not absolute" ;;
+esac
+[ -d "$home" ] || die "home is not a directory"
+[ "$(stat -c %u -- "$home" 2>/dev/null)" = "$SENTINEL_UID" ] || die "home is not owned by the user"
+
+# Only one wipe at a time.
+[ -d "$STATE_DIR" ] || mkdir -p -m 0700 "$STATE_DIR" 2>/dev/null || die "cannot create state directory"
+exec 8>"$STATE_DIR/wipe.lock" || die "cannot open wipe lock"
+flock -n 8 || {
+	sentinel_log info "wipe already running; skipping"
+	exit 0
+}
+
+sentinel_log notice "wipe started user=$user"
+
+# 1. Stop the browsers so they cannot rewrite the files we are about to destroy.
+BROWSERS='firefox|firefox-esr|firefox-bin|chromium|chromium-browse|chrome'
+pkill -TERM -u "$SENTINEL_UID" -x "$BROWSERS" >/dev/null 2>&1 || true
+i=0
+while [ "$i" -lt 20 ] && pgrep -u "$SENTINEL_UID" -x "$BROWSERS" >/dev/null 2>&1; do
+	sleep 0.1
+	i=$((i + 1))
+done
+pkill -KILL -u "$SENTINEL_UID" -x "$BROWSERS" >/dev/null 2>&1 || true
+
+# 2. Run the worker as the target user with a scrubbed environment.
+set -- env -i "PATH=$PATH" "LC_ALL=C" "SENTINEL_SHRED_PASSES=$SHRED_PASSES"
+if sentinel_test_mode; then
+	set -- "$@" "SENTINEL_TEST=1"
+	[ -z "${SENTINEL_LOG:-}" ] || set -- "$@" "SENTINEL_LOG=$SENTINEL_LOG"
+fi
+set -- "$@" "$WORKER" "$home"
+if [ "$(id -u)" -ne "$SENTINEL_UID" ]; then
+	set -- setpriv --reuid="$SENTINEL_UID" --regid="$SENTINEL_GID" --init-groups --no-new-privs "$@"
+fi
+
+summary=$("$@" 2>/dev/null)
+rc=$?
+summary=$(printf '%s' "$summary" | tr -cd 'a-z0-9= ' | cut -c1-120)
+sentinel_log notice "wipe finished user=$user rc=$rc $summary"
+
+# 3. Flush and TRIM so freed blocks are discarded on SSDs (best effort, not a guarantee).
+sync
+if [ "$TRIM" = true ]; then
+	mp=$(findmnt -n -o TARGET -T "$home" 2>/dev/null || true)
+	if [ -n "$mp" ]; then
+		fstrim "$mp" >/dev/null 2>&1 || sentinel_log info "fstrim not available or failed"
+	fi
+fi
+
+exit "$rc"
