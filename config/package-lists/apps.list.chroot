@@ -1,0 +1,24 @@
+# Office and mail
+libreoffice-writer
+libreoffice-calc
+libreoffice-impress
+thunderbird
+
+# Privacy and security
+keepassxc
+mat2
+bleachbit
+gufw
+ufw
+wireguard
+wireguard-tools
+
+# Media and graphics
+vlc
+gimp
+
+# Backup, disks, system
+deja-dup
+gparted
+htop
+flatpak

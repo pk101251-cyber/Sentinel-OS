@@ -1,4 +1,30 @@
-# Minimal desktop so the browsers are usable. Delete this file to build a console-only image.
-xfce4
-lightdm
-network-manager-gnome
+# KDE Plasma desktop, styled like Windows 11 (see usr/share/plasma/layout-templates/...).
+# Delete this file and apps.list.chroot to build a console-only image.
+kde-plasma-desktop
+sddm
+sddm-theme-breeze
+plasma-session-x11
+plasma-nm
+plasma-pa
+plasma-discover
+plasma-discover-backend-flatpak
+kscreen
+powerdevil
+bluedevil
+kde-config-gtk-style
+network-manager
+
+# Core KDE apps
+dolphin
+konsole
+kate
+ark
+okular
+gwenview
+spectacle
+kcalc
+
+# Look and feel
+papirus-icon-theme
+fonts-inter
+librsvg2-bin

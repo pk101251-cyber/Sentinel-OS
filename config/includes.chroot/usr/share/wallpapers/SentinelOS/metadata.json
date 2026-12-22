@@ -1,0 +1,12 @@
+{
+    "KPlugin": {
+        "Authors": [
+            {
+                "Name": "Sentinel OS"
+            }
+        ],
+        "Id": "SentinelOS",
+        "License": "CC0-1.0",
+        "Name": "Sentinel OS"
+    }
+}

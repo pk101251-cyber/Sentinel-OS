@@ -1,0 +1,44 @@
+#!/bin/sh
+# Desktop polish: wallpaper, default X11 session, Flathub. Cosmetic steps never fail the build.
+set -eu
+
+# 0. Default KDE settings for every new user (fonts, Papirus icons). Kept in a visible folder
+#    in the repo because web uploads skip hidden folders such as .config.
+install -d -m 0755 /etc/skel/.config
+install -m 0644 /usr/share/sentinel/skel/kdeglobals /etc/skel/.config/kdeglobals
+
+# 1. Render the wallpaper SVG to the PNG that the Plasma layout script points at.
+img=/usr/share/wallpapers/SentinelOS/contents/images
+install -d -m 0755 "$img"
+if command -v rsvg-convert >/dev/null 2>&1; then
+	rsvg-convert -w 1920 -h 1080 -o "$img/1920x1080.png" /usr/share/wallpapers/SentinelOS/sentinel-wallpaper.svg ||
+		echo "WARNING: wallpaper render failed" >&2
+else
+	echo "WARNING: rsvg-convert missing, no wallpaper" >&2
+fi
+
+# 2. Default to the X11 Plasma session (Wayland is unreliable in many VMs).
+if [ -f /usr/share/xsessions/plasmax11.desktop ] && id sddm >/dev/null 2>&1; then
+	install -d -m 0755 -o sddm -g sddm /var/lib/sddm
+	printf '[Last]\nSession=/usr/share/xsessions/plasmax11.desktop\n' >/var/lib/sddm/state.conf
+	chown sddm:sddm /var/lib/sddm/state.conf
+else
+	echo "WARNING: plasmax11 session or sddm user not found" >&2
+fi
+
+# 3. Flathub for extra apps (best effort; needs network during the build).
+if command -v flatpak >/dev/null 2>&1; then
+	flatpak remote-add --system --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo ||
+		echo "WARNING: could not add Flathub" >&2
+fi
+
+# 4. The layout script only takes effect if Plasma's template directory exists.
+if [ ! -d /usr/share/plasma/layout-templates/org.kde.plasma.desktop.defaultPanel ]; then
+	echo "WARNING: Plasma default panel template directory not found; custom panel layout will not apply" >&2
+fi
+
+# 5. Sentinel PAM profiles must apply to the SDDM login screen.
+grep -q 'common-auth' /etc/pam.d/sddm 2>/dev/null ||
+	echo "WARNING: /etc/pam.d/sddm does not include common-auth; the login screen may not count failures" >&2
+
+echo "Sentinel desktop hook done."
