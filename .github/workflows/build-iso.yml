@@ -8,72 +8,81 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 180
-    container:
-      image: debian:trixie
-      # /mnt is the runner's large temporary disk (the root disk is too small for a KDE ISO).
-      options: --privileged -v /mnt:/mnt
+    timeout-minutes: 240
     steps:
-      - name: Install tools
+      - name: Free disk space
         run: |
-          apt-get update
-          apt-get install -y --no-install-recommends \
-            ca-certificates git live-build debootstrap squashfs-tools xorriso \
-            bats shellcheck procps util-linux coreutils findutils
+          df -h / /mnt
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL \
+            /usr/local/share/boost /usr/local/graalvm /usr/local/.ghcup /usr/share/swift || true
+          sudo docker image prune -af || true
+          sudo apt-get clean || true
           df -h / /mnt
 
       - uses: actions/checkout@v4
 
       # The project may sit in a "Sentinel OS" sub-folder (uploaded through the web page) or at the
-      # repository root. debootstrap cannot build in a path with spaces, so copy it to /mnt/build.
+      # repository root. debootstrap cannot build in a path with spaces, so copy it elsewhere.
       - name: Prepare build directory
         run: |
           if [ -d "Sentinel OS" ]; then src="Sentinel OS"; else src="."; fi
           test -f "$src/auto/config" || { echo "auto/config not found in '$src'"; ls -la "$src"; exit 1; }
-          mkdir -p /mnt/build
-          cp -a "$src"/. /mnt/build/
-          rm -rf /mnt/build/.git
+
+          # Build on whichever disk has more free space.
+          avail_mnt=$(df --output=avail -BG /mnt | tail -1 | tr -dc 0-9)
+          avail_root=$(df --output=avail -BG / | tail -1 | tr -dc 0-9)
+          echo "free GB: /mnt=$avail_mnt  /=$avail_root"
+          if [ "$avail_mnt" -ge "$avail_root" ]; then base=/mnt; else base="$HOME"; fi
+          build="$base/sentinel-build"
+          sudo mkdir -p "$build"
+          sudo chown "$(id -u):$(id -g)" "$build"
+          cp -a "$src"/. "$build"/
+          rm -rf "$build/.git"
+          echo "BUILD_DIR=$build" >> "$GITHUB_ENV"
+
           # Files uploaded through the GitHub web page lose their executable bit.
-          chmod +x /mnt/build/auto/config /mnt/build/auto/build /mnt/build/auto/clean
-          chmod +x /mnt/build/config/hooks/live/*.hook.chroot
-          chmod +x /mnt/build/tests/pam/*.sh /mnt/build/tests/vm/*.sh /mnt/build/tests/pam/pam_auth.py
-          ls -la /mnt/build /mnt/build/auto
+          chmod +x "$build"/auto/config "$build"/auto/build "$build"/auto/clean
+          chmod +x "$build"/config/hooks/live/*.hook.chroot
+          chmod +x "$build"/tests/pam/*.sh "$build"/tests/vm/*.sh "$build"/tests/pam/pam_auth.py
+          ls -la "$build" "$build/auto"
 
-      - name: Unit tests (bats)
-        continue-on-error: true
-        working-directory: /mnt/build
-        run: bats tests/unit 2>&1 | tee unit-tests.log
-
-      - name: ShellCheck
-        continue-on-error: true
-        working-directory: /mnt/build
+      - name: Write container build script
         run: |
-          shellcheck -s sh config/includes.chroot/usr/local/sbin/sentinel-counter \
-            config/includes.chroot/usr/local/sbin/sentinel-wipe \
-            config/includes.chroot/usr/local/lib/sentinel/common.sh 2>&1 | tee shellcheck.log
-          shellcheck -s bash config/includes.chroot/usr/local/lib/sentinel/sentinel-wipe-worker \
-            config/includes.chroot/usr/local/sbin/sentinel-make-persistence 2>&1 | tee -a shellcheck.log
+          cat > "$BUILD_DIR/ci-run.sh" <<'EOF'
+          set -eux
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates live-build debootstrap squashfs-tools xorriso \
+            bats shellcheck procps util-linux coreutils findutils
+          cd /build
+          (bats tests/unit 2>&1 | tee unit-tests.log) || true
+          (shellcheck -s sh config/includes.chroot/usr/local/sbin/sentinel-counter \
+              config/includes.chroot/usr/local/sbin/sentinel-wipe \
+              config/includes.chroot/usr/local/lib/sentinel/common.sh 2>&1 | tee shellcheck.log) || true
+          (shellcheck -s bash config/includes.chroot/usr/local/lib/sentinel/sentinel-wipe-worker \
+              config/includes.chroot/usr/local/sbin/sentinel-make-persistence 2>&1 | tee -a shellcheck.log) || true
+          lb config
+          df -h /build
+          sh ./auto/build
+          EOF
 
-      - name: Configure live-build
-        working-directory: /mnt/build
-        run: lb config
-
-      - name: Build ISO
-        working-directory: /mnt/build
-        run: sh ./auto/build
+      - name: Build ISO (inside a Debian 13 container)
+        run: |
+          sudo docker run --rm --privileged \
+            -v "$BUILD_DIR":/build \
+            debian:trixie bash /build/ci-run.sh
 
       - name: List results
         if: always()
-        working-directory: /mnt/build
         run: |
-          ls -lh *.iso build.log unit-tests.log shellcheck.log || true
+          ls -lh "$BUILD_DIR"/*.iso "$BUILD_DIR"/build.log || true
           df -h / /mnt
 
       - name: Upload ISO
         uses: actions/upload-artifact@v4
         with:
           name: sentinel-os-iso
-          path: /mnt/build/*.iso
+          path: ${{ env.BUILD_DIR }}/*.iso
           if-no-files-found: warn
 
       - name: Upload logs
@@ -82,7 +91,7 @@ jobs:
         with:
           name: build-logs
           path: |
-            /mnt/build/build.log
-            /mnt/build/unit-tests.log
-            /mnt/build/shellcheck.log
+            ${{ env.BUILD_DIR }}/build.log
+            ${{ env.BUILD_DIR }}/unit-tests.log
+            ${{ env.BUILD_DIR }}/shellcheck.log
           if-no-files-found: ignore
