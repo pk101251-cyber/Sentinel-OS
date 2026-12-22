@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Check for Sentinel OS updates
+GenericName=Sentinel OS update
+Comment=Look for new themes, software and core updates for Sentinel OS
+Exec=konsole --hold -e sudo /usr/local/sbin/sentinel-update check
+Icon=sentinel-os
+Terminal=false
+Categories=System;Settings;
+Keywords=update;upgrade;sentinel;theme;

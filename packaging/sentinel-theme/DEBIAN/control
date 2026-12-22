@@ -1,0 +1,9 @@
+Package: sentinel-theme
+Version: 0.1.0
+Section: x11
+Priority: optional
+Architecture: all
+Maintainer: Sentinel OS <sentinel-os@localhost>
+Description: Sentinel OS look and feel (wallpaper, icons, boot menu theme)
+ Marker package for the Sentinel OS theme. Later versions ship new wallpapers,
+ icons, colours and boot menu themes, so they arrive as a normal system update.

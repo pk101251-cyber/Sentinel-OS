@@ -7,6 +7,10 @@ set -eu
 install -d -m 0755 /etc/skel/.config
 install -m 0644 /usr/share/sentinel/skel/kdeglobals /etc/skel/.config/kdeglobals
 
+# No first-login "Welcome Center": mark it as already seen and remove its autostart entry.
+install -m 0644 /usr/share/sentinel/skel/plasma-welcomerc /etc/skel/.config/plasma-welcomerc
+rm -f /etc/xdg/autostart/org.kde.plasma-welcome.desktop
+
 # 1. Render the wallpaper SVG to the PNG that the Plasma layout script points at.
 img=/usr/share/wallpapers/SentinelOS/contents/images
 install -d -m 0755 "$img"

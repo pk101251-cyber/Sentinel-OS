@@ -1,0 +1,101 @@
+#!/bin/sh
+# Restyle the UEFI (GRUB) boot menu: light card, Sentinel logo, blue selection bar, plain entry names.
+#
+# Runs in live-build's binary stage, from the build directory (outside the chroot), before the ISO is
+# packed. Purely cosmetic: ANY problem leaves the stock Debian menu in place and the build continues.
+# BIOS (syslinux) machines keep their own, unchanged menu.
+
+BIN=binary
+GRUB=$BIN/boot/grub
+ASSET=$GRUB/sentinel
+
+log() { echo "[sentinel-boot] $*"; }
+skip() {
+	log "skipped: $*"
+	exit 0
+}
+
+[ -d "$GRUB" ] || skip "no GRUB tree in the image"
+for tool in rsvg-convert grub-mkfont strings; do
+	command -v "$tool" >/dev/null 2>&1 || skip "$tool is not installed on the build host"
+done
+[ -f "$ASSET/sentinel-bg.svg" ] && [ -f "$ASSET/select.svg" ] || skip "theme assets missing"
+
+theme=$(find "$GRUB" -name theme.txt 2>/dev/null | head -n1)
+[ -n "$theme" ] || skip "no theme.txt found"
+tdir=$(dirname "$theme")
+ttf=/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf
+[ -f "$ttf" ] || skip "DejaVu Sans font not installed on the build host"
+[ -f "$GRUB/grub.cfg" ] || skip "no grub.cfg"
+
+work=$(mktemp -d) || skip "no temporary directory"
+
+rsvg-convert -w 1920 -h 1080 -o "$work/background.png" "$ASSET/sentinel-bg.svg" || skip "background render failed"
+rsvg-convert -w 8 -h 8 -o "$work/select_c.png" "$ASSET/select.svg" || skip "selection bar render failed"
+grub-mkfont -s 22 -o "$work/sentinel.pf2" "$ttf" || skip "font conversion failed"
+
+# GRUB addresses a loaded font by the name stored inside the .pf2 file.
+fontname=$(strings -a "$work/sentinel.pf2" | grep -m1 'DejaVu')
+[ -n "$fontname" ] || skip "could not read the font name"
+log "font: $fontname"
+
+cp -a "$theme" "$work/theme.txt.orig" || skip "cannot back up the theme"
+cp -a "$GRUB/grub.cfg" "$work/grub.cfg.orig" || skip "cannot back up grub.cfg"
+
+cat >"$theme" <<EOF
+title-text: ""
+desktop-image: "background.png"
+desktop-color: "#0b1b3f"
+terminal-font: "$fontname"
+
++ boot_menu {
+  left = 26%
+  top = 46%
+  width = 48%
+  height = 34%
+  item_font = "$fontname"
+  item_color = "#12203f"
+  selected_item_color = "#ffffff"
+  item_height = 44
+  item_padding = 18
+  item_spacing = 12
+  selected_item_pixmap_style = "select_*.png"
+  scrollbar = false
+}
+EOF
+
+if [ ! -s "$theme" ]; then
+	cp -a "$work/theme.txt.orig" "$theme"
+	skip "theme write failed, restored the original"
+fi
+
+install -m 0644 "$work/background.png" "$work/select_c.png" "$work/sentinel.pf2" "$tdir/" || {
+	cp -a "$work/theme.txt.orig" "$theme"
+	skip "could not copy theme files, restored the original"
+}
+
+# Load the font before the theme is read. Paths are relative to the ISO root.
+fontpath=${tdir#"$BIN"}/sentinel.pf2
+sed -i -e "1i insmod font" -e "1i loadfont $fontpath" "$GRUB/grub.cfg" || {
+	cp -a "$work/theme.txt.orig" "$theme"
+	cp -a "$work/grub.cfg.orig" "$GRUB/grub.cfg"
+	skip "could not edit grub.cfg, restored the originals"
+}
+
+# Plain entry names.
+for f in "$GRUB"/*.cfg; do
+	[ -f "$f" ] || continue
+	sed -i \
+		-e 's/Live system (amd64 fail-safe mode)/Safe mode/' \
+		-e 's/Live system (amd64)/Sentinel OS (Live)/' \
+		-e 's/Start installer/Install Sentinel OS/' \
+		-e 's/Advanced install options \.\.\./Advanced options/' \
+		"$f"
+done
+
+# Keep the ISO tidy: the SVG sources are not needed at boot.
+rm -f "$ASSET/sentinel-bg.svg" "$ASSET/select.svg"
+rmdir "$ASSET" 2>/dev/null
+
+log "UEFI boot menu restyled (theme: $theme)"
+exit 0

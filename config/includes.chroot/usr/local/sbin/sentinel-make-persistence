@@ -51,6 +51,11 @@ parent=$(lsblk -no PKNAME "$src" | head -n1)
 disk="/dev/$parent"
 [[ -b $disk ]] || die "cannot find disk $disk"
 
+medium_fs=$(lsblk -no FSTYPE "$src" | head -n1)
+if [[ $medium_fs == vfat || $medium_fs == ntfs || $medium_fs == exfat ]]; then
+	die "this stick was written in 'ISO mode' (its files sit on a $medium_fs partition that fills the whole drive), so there is no free space. Write the ISO again in raw/DD mode: use balenaEtcher, or Rufus with 'Write in DD Image mode'. See docs/LIVE-USB.md."
+fi
+
 if lsblk -nro FSTYPE,LABEL "$disk" | grep -Eq '^crypto_LUKS|(^| )persistence$'; then
 	die "$disk already has a LUKS or 'persistence' partition. Nothing was changed."
 fi
@@ -65,20 +70,30 @@ echo
 read -r -p "To continue, type the device name exactly ($disk): " answer
 [[ $answer == "$disk" ]] || die "aborted, nothing was changed"
 
-before=$(lsblk -nrpo NAME "$disk" | sort)
-if [[ -n $size_gib ]]; then
-	spec=",${size_gib}GiB,L"
-else
-	spec=",,L"
-fi
-printf '%s\n' "$spec" | sfdisk --append --no-reread "$disk" >/dev/null ||
-	die "could not add a partition. The stick probably has no free space after the ISO (was it written in DD/raw mode?)"
-partprobe "$disk" || true
-udevadm settle || true
+# The disk is in use (we booted from it), so the kernel cannot re-read the whole partition table.
+# `partx -a` adds individual new partitions without that, so use it to sync the kernel.
+# A blank partition (no filesystem) left over from an earlier attempt is reused.
+find_blank_part() {
+	lsblk -nrpo NAME,TYPE,FSTYPE "$disk" | awk '$2 == "part" && NF == 2 { print $1 }' | tail -n1
+}
 
-after=$(lsblk -nrpo NAME "$disk" | sort)
-part=$(comm -13 <(printf '%s\n' "$before") <(printf '%s\n' "$after") | head -n1)
-[[ -b $part ]] || die "the new partition did not appear. Reboot and try again."
+partx -a "$disk" >/dev/null 2>&1 || true
+udevadm settle || true
+part=$(find_blank_part)
+
+if [[ -z $part ]]; then
+	if [[ -n $size_gib ]]; then
+		spec=",${size_gib}GiB,L"
+	else
+		spec=",,L"
+	fi
+	printf '%s\n' "$spec" | sfdisk --append --no-reread "$disk" >/dev/null ||
+		die "could not add a partition. The stick probably has no free space after the ISO (was it written in DD/raw mode?)"
+	partx -a "$disk" >/dev/null 2>&1 || partprobe "$disk" >/dev/null 2>&1 || true
+	udevadm settle || true
+	part=$(find_blank_part)
+fi
+[[ -b $part ]] || die "the new partition exists on the stick but Linux cannot see it yet. Reboot, then run this command again: it will reuse the partition."
 
 mapname=sentinel_persist
 mnt=""

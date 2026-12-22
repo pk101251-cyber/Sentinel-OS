@@ -15,15 +15,26 @@ if [ "$(id -u)" -ne 0 ]; then
 	exit 1
 fi
 
+# Build the Sentinel update packages (core, theme, apps) and let live-build install them in the image.
+mkdir -p config/packages.chroot
+sh packaging/build-debs.sh config/packages.chroot
+
+# Tools for the boot menu theme (config/hooks/live/0500-sentinel-boot.hook.binary). Optional: if they
+# cannot be installed the hook skips itself and the stock boot menu is kept.
+if command -v apt-get >/dev/null 2>&1; then
+	apt-get install -y --no-install-recommends librsvg2-bin grub-common fonts-dejavu-core binutils ||
+		echo "WARNING: boot menu theme tools not installed; stock boot menu will be used" >&2
+fi
+
 # Windows checkouts and some archive tools drop the executable bit. Hooks and scripts need it.
-chmod +x config/hooks/live/*.hook.chroot 2>/dev/null || true
+chmod +x config/hooks/live/*.hook.chroot config/hooks/live/*.hook.binary 2>/dev/null || true
 chmod 0750 config/includes.chroot/usr/local/sbin/sentinel-counter config/includes.chroot/usr/local/sbin/sentinel-wipe
-chmod 0750 config/includes.chroot/usr/local/sbin/sentinel-make-persistence
+chmod 0750 config/includes.chroot/usr/local/sbin/sentinel-make-persistence config/includes.chroot/usr/local/sbin/sentinel-update
 chmod 0755 config/includes.chroot/usr/local/lib/sentinel/sentinel-wipe-worker
 
 # Ship the safety documentation inside the image (referenced from /etc/motd).
 mkdir -p config/includes.chroot/usr/share/doc/sentinel-os
-cp docs/SAFETY.md docs/BACKUP.md docs/INSTALL.md docs/LIVE-USB.md config/includes.chroot/usr/share/doc/sentinel-os/
+cp docs/SAFETY.md docs/BACKUP.md docs/INSTALL.md docs/LIVE-USB.md docs/UPDATES.md config/includes.chroot/usr/share/doc/sentinel-os/
 
 # Keep lb's exit status: a plain `lb ... | tee` would report tee's status and hide build failures.
 rm -f .lb-status

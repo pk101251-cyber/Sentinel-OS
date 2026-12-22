@@ -1,0 +1,10 @@
+Package: sentinel-core
+Version: 0.1.0
+Section: admin
+Priority: optional
+Architecture: all
+Maintainer: Sentinel OS <sentinel-os@localhost>
+Description: Sentinel OS core (failed-login counter, wipe, PAM profiles)
+ Marker package for the Sentinel OS core. Later versions ship the counter,
+ wipe and PAM scripts. Held back from automatic upgrades: update it only with
+ "sudo sentinel-update core", because it runs as root and controls the wipe.

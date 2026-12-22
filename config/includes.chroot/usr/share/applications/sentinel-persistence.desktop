@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Set up encrypted USB storage
+GenericName=Sentinel OS persistence
+Comment=Save your password, settings and Sentinel's failure counter on this USB stick
+Exec=konsole --hold -e sudo /usr/local/sbin/sentinel-make-persistence
+Icon=sentinel-os
+Terminal=false
+Categories=System;Settings;
+Keywords=persistence;usb;encrypted;storage;

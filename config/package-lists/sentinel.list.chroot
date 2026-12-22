@@ -31,5 +31,9 @@ parted
 e2fsprogs
 fdisk
 
+# --- Online updates (sentinel-update verifies the repository key with gpg) ---
+gnupg
+apt-utils
+
 # --- Misc ---
 sudo

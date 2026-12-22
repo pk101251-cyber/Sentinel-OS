@@ -12,7 +12,7 @@
 
 ## 2. Try it in a virtual machine first (recommended)
 
-Install VirtualBox (free). Create a new VM: Linux / Debian 64-bit, 4 GB RAM, 30 GB disk, enable EFI in the settings. Attach the ISO as the CD, start the VM, choose **Install**, and follow `INSTALL.md` section 2. Remove the ISO after the install and confirm the VM boots from its own disk and asks for the LUKS passphrase.
+Install VirtualBox (free). Create a new VM: Linux / Debian 64-bit, 4 GB RAM, 30 GB disk (on a drive with plenty of free space), enable EFI in the settings. Untick "Proceed with Unattended Installation". After creating it, set **Settings, Display, Graphics Controller** to **VBoxSVGA** and untick 3D Acceleration, otherwise the screen goes black. Attach the ISO as the CD, start the VM, choose **Install**, and follow `INSTALL.md` section 2. Remove the ISO after the install and confirm the VM boots from its own disk and asks for the LUKS passphrase.
 
 ## 3. Install on real hardware
 

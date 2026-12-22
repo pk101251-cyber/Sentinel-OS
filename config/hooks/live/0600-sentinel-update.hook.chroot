@@ -1,0 +1,25 @@
+#!/bin/sh
+# Prepare the online update client: key directory, permissions, and holding the core package.
+set -eu
+
+install -d -m 0755 -o root -g root /etc/sentinel/keys
+
+chown root:root /usr/local/sbin/sentinel-update
+chmod 0750 /usr/local/sbin/sentinel-update
+
+# The three Sentinel packages are built by auto/build into config/packages.chroot.
+missing=0
+for p in sentinel-core sentinel-theme sentinel-apps; do
+	if ! dpkg -s "$p" >/dev/null 2>&1; then
+		echo "WARNING: package $p is not installed in the image" >&2
+		missing=1
+	fi
+done
+
+# sentinel-core runs as root and controls the wipe: never upgrade it automatically.
+if dpkg -s sentinel-core >/dev/null 2>&1; then
+	apt-mark hold sentinel-core
+fi
+
+[ "$missing" -eq 0 ] || echo "WARNING: online updates will not work for the missing packages" >&2
+echo "Sentinel update hook done."

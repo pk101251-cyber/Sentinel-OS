@@ -1,0 +1,190 @@
+#!/bin/bash
+# sentinel-update: online updates for Sentinel OS itself (themes, new software, core scripts).
+#
+#   sudo sentinel-update status                       what is installed and whether the channel is set up
+#   sudo sentinel-update configure <url> <keyfile>    one-time: trust your update repository
+#   sudo sentinel-update check                        look for updates
+#   sudo sentinel-update install                      install theme and software updates
+#   sudo sentinel-update core                         update the core (wipe, PAM): asks first
+#
+# Security model:
+#   * Nothing is installed from an unsigned source. apt verifies every repository with the key you
+#     confirmed in "configure".
+#   * sentinel-core (runs as root, controls the wipe) is on hold, so it is never upgraded by Discover,
+#     unattended-upgrades or "apt upgrade". Only "sentinel-update core" upgrades it, after you confirm.
+
+set -u
+export LC_ALL=C
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+SRC=/etc/apt/sources.list.d/sentinel.sources
+KEYDIR=/etc/sentinel/keys
+CORE=sentinel-core
+FREE_PKGS="sentinel-theme sentinel-apps"
+
+die() {
+	echo "ERROR: $*" >&2
+	exit 1
+}
+
+need_root() {
+	[[ $(id -u) -eq 0 ]] || die "run with sudo"
+}
+
+configured() {
+	[[ -f $SRC ]]
+}
+
+need_channel() {
+	configured || die "the update channel is not set up yet. Run: sudo sentinel-update configure <url> <keyfile>   (see /usr/share/doc/sentinel-os/UPDATES.md)"
+}
+
+installed_version() {
+	dpkg-query -W -f='${Version}' "$1" 2>/dev/null || echo "-"
+}
+
+candidate_version() {
+	local c
+	c=$(apt-cache policy "$1" 2>/dev/null | awk '/Candidate:/ { print $2 }')
+	[[ -n $c && $c != "(none)" ]] && echo "$c" || echo "-"
+}
+
+# True when a newer version than the installed one is available.
+newer_available() {
+	local cur cand
+	cur=$(installed_version "$1")
+	cand=$(candidate_version "$1")
+	[[ $cand != "-" && $cur != "-" ]] && dpkg --compare-versions "$cand" gt "$cur"
+}
+
+is_held() {
+	apt-mark showhold 2>/dev/null | grep -qx "$1"
+}
+
+cmd_status() {
+	echo "Sentinel OS update status"
+	echo "-------------------------"
+	if configured; then
+		echo "Update channel : configured ($(awk '/^URIs:/ { print $2 }' "$SRC"))"
+	else
+		echo "Update channel : NOT set up (run: sudo sentinel-update configure <url> <keyfile>)"
+	fi
+	local p
+	for p in $CORE $FREE_PKGS; do
+		printf '%-15s: installed %s' "$p" "$(installed_version "$p")"
+		is_held "$p" && printf '  [held back from automatic upgrades]'
+		echo
+	done
+}
+
+cmd_configure() {
+	need_root
+	local url=${1:-} key=${2:-}
+	[[ -n $url && -n $key ]] || die "usage: sentinel-update configure <url> <keyfile>"
+	case $url in
+		https://* | file:///*) ;;
+		*) die "the repository address must start with https:// (or file:/// for a local test repository)" ;;
+	esac
+	[[ $url =~ ^[A-Za-z0-9._~:/%@+=-]+$ ]] || die "the address contains unexpected characters"
+	[[ -f $key ]] || die "key file not found: $key"
+	command -v gpg >/dev/null 2>&1 || die "gnupg is not installed"
+
+	local fpr
+	fpr=$(gpg --batch --show-keys --with-colons "$key" 2>/dev/null | awk -F: '$1 == "fpr" { print $10; exit }')
+	[[ -n $fpr ]] || die "that file is not a valid public key"
+
+	echo "Repository : $url"
+	echo "Key file   : $key"
+	echo "Fingerprint: $(echo "$fpr" | sed 's/.\{4\}/& /g')"
+	echo
+	echo "Anyone holding the matching PRIVATE key can install software on this computer as root."
+	echo "Only continue if this fingerprint is the one you generated for Sentinel OS updates."
+	local answer
+	read -r -p "Type the full fingerprint to trust this key: " answer
+	answer=$(echo "$answer" | tr -d ' ' | tr 'a-f' 'A-F')
+	[[ $answer == "$fpr" ]] || die "fingerprint did not match. Nothing was changed."
+
+	install -d -m 0755 "$KEYDIR"
+	local ext=gpg
+	grep -q 'BEGIN PGP PUBLIC KEY BLOCK' "$key" && ext=asc
+	find "$KEYDIR" -maxdepth 1 -name 'sentinel-archive.*' -delete
+	install -m 0644 "$key" "$KEYDIR/sentinel-archive.$ext"
+
+	cat >"$SRC" <<EOF
+Types: deb
+URIs: $url
+Suites: stable
+Components: main
+Signed-By: $KEYDIR/sentinel-archive.$ext
+EOF
+	chmod 0644 "$SRC"
+	echo "Update channel configured."
+	apt-get update || die "could not read the repository. Check the address and that it is published."
+}
+
+cmd_check() {
+	need_root
+	need_channel
+	apt-get update -qq || die "could not refresh package lists"
+	local p found=0
+	for p in $CORE $FREE_PKGS; do
+		if newer_available "$p"; then
+			echo "UPDATE AVAILABLE: $p $(installed_version "$p") -> $(candidate_version "$p")"
+			found=1
+		else
+			echo "up to date      : $p $(installed_version "$p")"
+		fi
+	done
+	if [[ $found -eq 1 ]]; then
+		echo
+		echo "Install theme and software updates with: sudo sentinel-update install"
+		newer_available "$CORE" && echo "Core update: sudo sentinel-update core   (asks for confirmation)"
+	fi
+	return 0
+}
+
+cmd_install() {
+	need_root
+	need_channel
+	apt-get update -qq || die "could not refresh package lists"
+	# shellcheck disable=SC2086
+	apt-get install -y $FREE_PKGS || die "update failed"
+	echo "Done. Theme changes may need you to log out and in again."
+}
+
+cmd_core() {
+	need_root
+	need_channel
+	apt-get update -qq || die "could not refresh package lists"
+	newer_available "$CORE" || {
+		echo "$CORE is up to date ($(installed_version "$CORE"))."
+		return 0
+	}
+	echo "Core update: $CORE $(installed_version "$CORE") -> $(candidate_version "$CORE")"
+	echo
+	echo "WARNING: this code runs as root and controls the failed-login wipe. Update only if you published"
+	echo "this version yourself. It will NOT reset the failure counter or your settings."
+	local answer
+	read -r -p "Type UPDATE CORE to continue: " answer
+	[[ $answer == "UPDATE CORE" ]] || die "cancelled, nothing was changed"
+
+	# Always put the hold back, even if the install fails.
+	trap 'apt-mark hold "$CORE" >/dev/null 2>&1' EXIT
+	apt-mark unhold "$CORE" >/dev/null
+	apt-get install -y "$CORE" || die "core update failed"
+	echo "Core updated to $(installed_version "$CORE")."
+}
+
+usage() {
+	sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'
+}
+
+case ${1:-} in
+	status) cmd_status ;;
+	configure) shift; cmd_configure "$@" ;;
+	check) cmd_check ;;
+	install) cmd_install ;;
+	core) cmd_core ;;
+	-h | --help | help | "") usage ;;
+	*) die "unknown command: $1 (try: sentinel-update help)" ;;
+esac
