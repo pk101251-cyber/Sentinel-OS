@@ -8,10 +8,11 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 180
     container:
       image: debian:trixie
-      options: --privileged
+      # /mnt is the runner's large temporary disk (the root disk is too small for a KDE ISO).
+      options: --privileged -v /mnt:/mnt
     steps:
       - name: Install tools
         run: |
@@ -19,32 +20,33 @@ jobs:
           apt-get install -y --no-install-recommends \
             ca-certificates git live-build debootstrap squashfs-tools xorriso \
             bats shellcheck procps util-linux coreutils findutils
+          df -h / /mnt
 
       - uses: actions/checkout@v4
 
       # The project may sit in a "Sentinel OS" sub-folder (uploaded through the web page) or at the
-      # repository root. debootstrap cannot build in a path with spaces, so copy it to /build.
+      # repository root. debootstrap cannot build in a path with spaces, so copy it to /mnt/build.
       - name: Prepare build directory
         run: |
           if [ -d "Sentinel OS" ]; then src="Sentinel OS"; else src="."; fi
           test -f "$src/auto/config" || { echo "auto/config not found in '$src'"; ls -la "$src"; exit 1; }
-          mkdir -p /build
-          cp -a "$src"/. /build/
-          rm -rf /build/.git
+          mkdir -p /mnt/build
+          cp -a "$src"/. /mnt/build/
+          rm -rf /mnt/build/.git
           # Files uploaded through the GitHub web page lose their executable bit.
-          chmod +x /build/auto/config /build/auto/build /build/auto/clean
-          chmod +x /build/config/hooks/live/*.hook.chroot
-          chmod +x /build/tests/pam/*.sh /build/tests/vm/*.sh /build/tests/pam/pam_auth.py
-          ls -la /build /build/auto
+          chmod +x /mnt/build/auto/config /mnt/build/auto/build /mnt/build/auto/clean
+          chmod +x /mnt/build/config/hooks/live/*.hook.chroot
+          chmod +x /mnt/build/tests/pam/*.sh /mnt/build/tests/vm/*.sh /mnt/build/tests/pam/pam_auth.py
+          ls -la /mnt/build /mnt/build/auto
 
       - name: Unit tests (bats)
         continue-on-error: true
-        working-directory: /build
+        working-directory: /mnt/build
         run: bats tests/unit 2>&1 | tee unit-tests.log
 
       - name: ShellCheck
         continue-on-error: true
-        working-directory: /build
+        working-directory: /mnt/build
         run: |
           shellcheck -s sh config/includes.chroot/usr/local/sbin/sentinel-counter \
             config/includes.chroot/usr/local/sbin/sentinel-wipe \
@@ -53,23 +55,25 @@ jobs:
             config/includes.chroot/usr/local/sbin/sentinel-make-persistence 2>&1 | tee -a shellcheck.log
 
       - name: Configure live-build
-        working-directory: /build
+        working-directory: /mnt/build
         run: lb config
 
       - name: Build ISO
-        working-directory: /build
+        working-directory: /mnt/build
         run: sh ./auto/build
 
       - name: List results
         if: always()
-        working-directory: /build
-        run: ls -lh *.iso build.log unit-tests.log shellcheck.log || true
+        working-directory: /mnt/build
+        run: |
+          ls -lh *.iso build.log unit-tests.log shellcheck.log || true
+          df -h / /mnt
 
       - name: Upload ISO
         uses: actions/upload-artifact@v4
         with:
           name: sentinel-os-iso
-          path: /build/*.iso
+          path: /mnt/build/*.iso
           if-no-files-found: warn
 
       - name: Upload logs
@@ -78,7 +82,7 @@ jobs:
         with:
           name: build-logs
           path: |
-            /build/build.log
-            /build/unit-tests.log
-            /build/shellcheck.log
+            /mnt/build/build.log
+            /mnt/build/unit-tests.log
+            /mnt/build/shellcheck.log
           if-no-files-found: ignore
