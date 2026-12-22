@@ -25,4 +25,12 @@ chmod 0755 config/includes.chroot/usr/local/lib/sentinel/sentinel-wipe-worker
 mkdir -p config/includes.chroot/usr/share/doc/sentinel-os
 cp docs/SAFETY.md docs/BACKUP.md docs/INSTALL.md docs/LIVE-USB.md config/includes.chroot/usr/share/doc/sentinel-os/
 
-lb build noauto "${@}" 2>&1 | tee build.log
+# Keep lb's exit status: a plain `lb ... | tee` would report tee's status and hide build failures.
+rm -f .lb-status
+{
+	lb build noauto "${@}" 2>&1
+	echo "$?" >.lb-status
+} | tee build.log
+status=$(cat .lb-status 2>/dev/null || echo 1)
+rm -f .lb-status
+exit "$status"
