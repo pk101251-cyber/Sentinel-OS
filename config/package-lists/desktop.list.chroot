@@ -3,7 +3,6 @@
 kde-plasma-desktop
 sddm
 sddm-theme-breeze
-plasma-session-x11
 plasma-nm
 plasma-pa
 plasma-discover
@@ -21,7 +20,7 @@ kate
 ark
 okular
 gwenview
-spectacle
+kde-spectacle
 kcalc
 
 # Look and feel
