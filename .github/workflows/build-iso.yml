@@ -25,8 +25,10 @@ jobs:
       # repository root. debootstrap cannot build in a path with spaces, so copy it elsewhere.
       - name: Prepare build directory
         run: |
-          if [ -d "Sentinel OS" ]; then src="Sentinel OS"; else src="."; fi
-          test -f "$src/auto/config" || { echo "auto/config not found in '$src'"; ls -la "$src"; exit 1; }
+          # Prefer the project at the repository top level; fall back to a "Sentinel OS" sub-folder.
+          if [ -f auto/config ]; then src="."; elif [ -f "Sentinel OS/auto/config" ]; then src="Sentinel OS"; else src=""; fi
+          [ -n "$src" ] || { echo "auto/config not found at the top level or in 'Sentinel OS'"; ls -la; exit 1; }
+          echo "Building from: $src"
 
           # Build on whichever disk has more free space.
           avail_mnt=$(df --output=avail -BG /mnt | tail -1 | tr -dc 0-9)
